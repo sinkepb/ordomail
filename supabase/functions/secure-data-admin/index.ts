@@ -25,6 +25,8 @@ import { runPurge, runRappelsPurge } from "../_shared/purgeLogic.ts";
 import { getSmsConsommation } from "../_shared/smsQuota.ts";
 import { safeErrorMessage } from "../_shared/errors.ts";
 import { reportAlert } from "../_shared/alert.ts";
+import { CLES_FONCTIONNALITES } from "../_shared/featureRegistry.ts";
+import { revokeToken } from "../_shared/tokenRevocation.ts";
 import { calculerNouvelleFinEssai } from "../_shared/essaiLogic.ts";
 import { sendTransactionalEmail, wrapCustomerEmail } from "../_shared/email.ts";
 
@@ -59,10 +61,18 @@ Deno.serve(async (req) => {
     const jwtSecret   = Deno.env.get("ORDOMAIL_JWT_SECRET")!;
     const sb = createClient(supabaseUrl, serviceKey);
 
-    const { isAdmin } = await resolveCaller(bearer, jwtSecret, sb);
+    const { isAdmin, jti: callerJti, exp: callerExp } = await resolveCaller(bearer, jwtSecret, sb);
     if (!isAdmin) {
       return new Response(JSON.stringify({ error: "Réservé aux administrateurs OrdoMail" }),
         { status: 403, headers: CORS });
+    }
+
+    // Révocation serveur à la déconnexion (13/10/2026, audit sécurité) — avant
+    // ce correctif, le bouton "Déconnexion" n'effaçait le jeton que côté
+    // navigateur (sessionStorage) ; il restait valide jusqu'à expiration (4h).
+    if (resource === "admin_logout") {
+      await revokeToken(sb, callerJti, callerExp);
+      return new Response(JSON.stringify({ data: { success: true } }), { headers: CORS });
     }
 
     // ── Router par ressource ─────────────────────────────────────────────────
@@ -72,7 +82,7 @@ Deno.serve(async (req) => {
       // client renvoyait les PIN de vente en clair à quiconque savait appeler l'API anon).
       const { data: pharmacies, error: phErr } = await sb
         .from("pharmacies")
-        .select("id, nom, email, adresse, plan, plan_status, created_at, stripe_customer_id, stripe_subscription_id, trial_ends_at, compte_test, pin_mode, pin_unique_hash, pharmacie_postes(id, actif, pin_hash), pharmacie_users(nom, role)")
+        .select("id, nom, email, adresse, plan, plan_status, created_at, stripe_customer_id, stripe_subscription_id, trial_ends_at, compte_test, pin_mode, pin_unique_hash, feature_overrides, pharmacie_postes(id, actif, pin_hash), pharmacie_users(nom, role)")
         .order("created_at", { ascending: false });
       if (phErr) throw new Error(phErr.message);
 
@@ -143,6 +153,30 @@ Deno.serve(async (req) => {
       }));
 
       return new Response(JSON.stringify({ data: enriched }), { headers: CORS });
+    }
+
+    // Fonctionnalités réglables par pharmacie (06/10/2026) — voir
+    // _shared/featureRegistry.ts. `cle` est toujours vérifiée contre le
+    // catalogue : jamais de clé arbitraire écrite dans feature_overrides.
+    if (resource === "admin_set_feature_pharmacie") {
+      const { pharmacieId, cle, valeur } = params || {};
+      if (!pharmacieId || typeof pharmacieId !== "string") {
+        return new Response(JSON.stringify({ error: "pharmacieId requis" }), { status: 400, headers: CORS });
+      }
+      if (!CLES_FONCTIONNALITES.includes(cle)) {
+        return new Response(JSON.stringify({ error: "Fonctionnalité inconnue" }), { status: 400, headers: CORS });
+      }
+      if (typeof valeur !== "boolean") {
+        return new Response(JSON.stringify({ error: "valeur doit être un booléen" }), { status: 400, headers: CORS });
+      }
+      const { data: ph } = await sb.from("pharmacies").select("feature_overrides").eq("id", pharmacieId).maybeSingle();
+      if (!ph) {
+        return new Response(JSON.stringify({ error: "Pharmacie introuvable" }), { status: 404, headers: CORS });
+      }
+      const prochain = { ...(ph.feature_overrides || {}), [cle]: valeur };
+      const { error: updErr } = await sb.from("pharmacies").update({ feature_overrides: prochain }).eq("id", pharmacieId);
+      if (updErr) throw new Error(updErr.message);
+      return new Response(JSON.stringify({ data: { feature_overrides: prochain } }), { headers: CORS });
     }
 
     // Statistiques d'usage jour/semaine/mois d'UNE pharmacie (22/09/2026) —
@@ -384,7 +418,7 @@ Deno.serve(async (req) => {
       } catch (_e) {
         return new Response(JSON.stringify({ error: "Fichier illisible (base64 invalide)" }), { status: 400, headers: CORS });
       }
-      const check = validateFile({ name: fileName, type: fileType, size: bytes.length });
+      const check = validateFile({ name: fileName, type: fileType, size: bytes.length }, bytes);
       if (!check.ok) {
         return new Response(JSON.stringify({ error: check.error }), { status: 400, headers: CORS });
       }
@@ -401,6 +435,18 @@ Deno.serve(async (req) => {
       if (!targetPharmacieId || !plan) {
         return new Response(JSON.stringify({ error: "pharmacieId et plan requis" }),
           { status: 400, headers: CORS });
+      }
+      // Liste blanche (13/10/2026, audit sécurité) — contre la table plutôt
+      // qu'une liste figée dans le code : les plans sont éditables depuis le
+      // backoffice (onglet Tarifs, voir pricing_plans), une liste figée ici
+      // se serait désynchronisée au premier plan ajouté/retiré. Avant ce
+      // correctif, n'importe quelle chaîne était acceptée et écrite telle
+      // quelle sur la pharmacie, avec un effet de bord en cascade sur
+      // planHasFeature/getPlanLimit (plan introuvable → valeurs par défaut
+      // silencieuses) plutôt qu'une erreur explicite.
+      const { data: planValide } = await sb.from("pricing_plans").select("id").eq("id", plan).maybeSingle();
+      if (!planValide) {
+        return new Response(JSON.stringify({ error: `Plan inconnu : ${plan}` }), { status: 400, headers: CORS });
       }
       const { error } = await sb.from("pharmacies").update({ plan }).eq("id", targetPharmacieId);
       if (error) throw new Error(error.message);
