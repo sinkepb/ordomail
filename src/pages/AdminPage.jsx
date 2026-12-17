@@ -13,7 +13,6 @@ import { PurgeAdmin } from "../components/PurgeAdmin.jsx";
 import { GestionAdmin } from "../components/GestionAdmin.jsx";
 import { QrCodesAdmin } from "../components/QrCodesAdmin.jsx";
 import { RappelsMetricsAdmin } from "../components/RappelsMetricsAdmin.jsx";
-import { RappelsDetailAdmin } from "../components/RappelsDetailAdmin.jsx";
 import { PaginationControls } from "../components/PaginationControls.jsx";
 import { ClientsMap } from "../components/ClientsMap.jsx";
 import { ADMIN_TOKEN_KEY, readStoredAdminToken } from "../lib/adminSession.js";
@@ -437,7 +436,7 @@ function AdminDashboardLive({ adminToken } = {}) {
         ) : tab === "qrcodes" ? (
           <QrCodesAdmin adminToken={adminToken}/>
         ) : tab === "rappels" ? (
-          <><RappelsMetricsAdmin adminToken={adminToken}/><RappelsDetailAdmin adminToken={adminToken}/></>
+          <RappelsMetricsAdmin adminToken={adminToken}/>
         ) : tab === "monitoring" ? (
           <MonitoringPanel adminToken={adminToken}/>
         ) : tab === "cron" ? (
