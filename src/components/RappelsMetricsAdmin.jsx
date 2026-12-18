@@ -79,22 +79,63 @@ function StatutBadge({ statut }) {
   return <span style={{ fontWeight:700, padding:"2px 8px", borderRadius:12, background:info.bg, color:info.fg, whiteSpace:"nowrap", fontSize:11.5 }}>{info.label}</span>;
 }
 
+// Seuils de bascule en "à appeler" (voir supabase/functions/_shared/rappelLogic.ts
+// SMS_ECHEC_MAX/RELANCE_DELAI_JOURS/ESCALADE_DELAI_JOURS) — dupliqués ici en
+// commentaire uniquement, pour que l'explication affichée reste synchronisée
+// si ces constantes changent côté backend.
+const SMS_ECHEC_MAX = 3;
+const RELANCE_DELAI_JOURS = 3;
+const ESCALADE_DELAI_JOURS = 3;
+
+// Distingue les 3 raisons possibles d'un passage en "à appeler" (17/12/2026,
+// demande titulaire : savoir en un coup d'œil si c'est un numéro fixe, un
+// échec technique ou un silence patient, pour décider d'appeler ou de relancer).
+function diagnosticAppeler(rappel) {
+  if (rappel.statut !== "a_appeler") return null;
+  if (rappel.mode_contact === "appel") {
+    return {
+      cas: 1,
+      titre: "Cas 1 — Numéro fixe, jamais de SMS tenté",
+      detail: "Le numéro a été détecté comme fixe (ou 09/box) à la création du rappel : aucun SMS n'a été envoyé, ce patient doit être appelé directement.",
+    };
+  }
+  const echecs = rappel.sms_echecs_consecutifs || 0;
+  if (echecs >= SMS_ECHEC_MAX) {
+    return {
+      cas: 2,
+      titre: "Cas 2 — Échecs d'envoi SMS répétés",
+      detail: `${echecs} échec${echecs > 1 ? "s" : ""} d'envoi consécutif${echecs > 1 ? "s" : ""} (seuil : ${SMS_ECHEC_MAX}) — numéro probablement invalide ou injoignable par SMS.`,
+    };
+  }
+  return {
+    cas: 3,
+    titre: "Cas 3 — Silence du patient",
+    detail: `SMS envoyé, relancé après ${RELANCE_DELAI_JOURS} jours sans réponse, puis passé à appeler après ${ESCALADE_DELAI_JOURS} jours supplémentaires sans réponse à la relance.`,
+  };
+}
+
+const CAS_COLOR = { 1: "#60a5fa", 2: "#f87171", 3: "#eab308" };
+
 // Détail complet d'un rappel au clic sur une ligne (17/12/2026) — expose les
 // champs absents du tableau (mode_contact, choix_patient, date_preparee,
 // supprime_le) sans surcharger l'affichage en liste.
 function RappelDetailModal({ rappel, onClose }) {
   if (!rappel) return null;
+  const diag = diagnosticAppeler(rappel);
   const champs = [
     ["Patient", `${rappel.patient_prenom || ""} ${rappel.patient_nom || ""}`.trim() || "—"],
     ["Téléphone", rappel.patient_telephone || "—"],
-    ["Mode de contact", rappel.mode_contact || "—"],
+    ["Mode de contact", rappel.mode_contact === "appel" ? "Appel (numéro fixe)" : "SMS"],
     ["Statut", <StatutBadge statut={rappel.statut} key="s"/>],
     ["Choix du patient", rappel.choix_patient ? (CHOIX_LABEL[rappel.choix_patient] || rappel.choix_patient) : "— (pas encore de réponse)"],
+    ["Échecs d'envoi SMS consécutifs", rappel.sms_echecs_consecutifs ?? 0],
     ["Cycle", rappel.cycle_numero ?? "—"],
     ["Groupe", rappel.groupe_id ? "Oui" : "—"],
     ["Casier", rappel.case_code || "—"],
     ["Prochaine relance", formatJour(rappel.date_prochaine_relance)],
     ["Dernier SMS envoyé", rappel.date_dernier_sms_envoye ? formatDate(rappel.date_dernier_sms_envoye) : "Non envoyé"],
+    ["Réponse du patient", rappel.date_reponse_patient ? formatDate(rappel.date_reponse_patient) : "Aucune réponse"],
+    ["Dernier changement de statut", formatDate(rappel.updated_at)],
     ["Préparé le", rappel.date_preparee ? formatDate(rappel.date_preparee) : "—"],
     ["Créé le", formatDate(rappel.created_at)],
     ["Supprimé", rappel.supprime_le ? `Oui · ${formatDate(rappel.supprime_le)}` : "Non"],
@@ -106,6 +147,12 @@ function RappelDetailModal({ rappel, onClose }) {
           <div style={{ fontWeight:800, fontSize:15, color:"#fff" }}>🔔 Détail du rappel</div>
           <button onClick={onClose} style={{ border:"none", background:"transparent", color:"#94a3b8", fontSize:18, cursor:"pointer", lineHeight:1 }}>✕</button>
         </div>
+        {diag && (
+          <div style={{ background:"#0f172a", border:`1px solid ${CAS_COLOR[diag.cas]}`, borderRadius:10, padding:"10px 12px", marginBottom:14 }}>
+            <div style={{ fontWeight:800, fontSize:12.5, color:CAS_COLOR[diag.cas], marginBottom:4 }}>{diag.titre}</div>
+            <div style={{ fontSize:12, color:"#cbd5e1", lineHeight:1.5 }}>{diag.detail}</div>
+          </div>
+        )}
         <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
           {champs.map(([label, value]) => (
             <div key={label} style={{ display:"flex", justifyContent:"space-between", gap:12, fontSize:12.5 }}>
@@ -406,7 +453,12 @@ function RappelsMetricsAdmin({ adminToken } = {}) {
                 <tr key={r.id} onClick={()=>setRappelOuvert(r)} style={{ opacity: r.supprime_le ? 0.5 : 1, cursor:"pointer" }}>
                   <td style={td}>{r.patient_prenom} {r.patient_nom}{r.supprime_le ? " (supprimé)" : ""}</td>
                   <td style={td}>{r.patient_telephone}</td>
-                  <td style={td}><StatutBadge statut={r.statut}/></td>
+                  <td style={td}>
+                    <StatutBadge statut={r.statut}/>
+                    {r.statut === "a_appeler" && (()=>{ const d = diagnosticAppeler(r); return d ? (
+                      <span style={{ marginLeft:6, fontSize:10.5, fontWeight:700, color:CAS_COLOR[d.cas] }}>Cas {d.cas}</span>
+                    ) : null; })()}
+                  </td>
                   <td style={td}>{r.statut === "en_attente" ? formatJour(r.date_prochaine_relance) : "—"}</td>
                   <td style={td}>{r.date_dernier_sms_envoye ? `Oui · ${formatDate(r.date_dernier_sms_envoye)}` : "Non"}</td>
                   <td style={td}>{r.groupe_id ? "Oui" : "—"}</td>
