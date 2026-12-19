@@ -160,6 +160,17 @@ CREATE POLICY "pharmacies_titulaire_write" ON pharmacies
 -- La policy de lecture ci-dessus ouvre toutes les LIGNES ; ceci restreint les
 -- COLONNES visibles par le rôle anon aux seules valeurs déjà publiques dans le
 -- produit (jamais email, stripe_customer_id, smtp_pass_enc, qr_token, etc.)
+--
+-- ⚠️ TOUTE NOUVELLE COLONNE ajoutée à `pharmacies` et lue par
+-- fetchPharmaciePublic() (src/lib/supabase/pharmacies.js, page patient
+-- publique ?patient=&t= / ?qr=) DOIT être ajoutée à la liste du GRANT
+-- ci-dessous, dans une NOUVELLE migration (ne jamais modifier celle-ci,
+-- déjà appliquée en prod) — voir CLAUDE.md ("Colonnes publiques lisibles
+-- par anon") et le test src/lib/supabase/__tests__/rls.live.test.js. Oublié
+-- une fois pour `feature_overrides` le 13/10/2026 : tout scan de QR code de
+-- dépôt d'ordonnance a échoué silencieusement, pour toutes les pharmacies,
+-- pendant plus de deux mois (corrigé le 19/12/2026, voir
+-- 20261219_grant_anon_feature_overrides.sql).
 REVOKE SELECT ON pharmacies FROM anon;
 GRANT SELECT (id, nom, couleur, code_vendeur, email_reception, sonnette_active, plan)
   ON pharmacies TO anon;

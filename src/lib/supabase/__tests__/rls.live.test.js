@@ -155,6 +155,29 @@ describe.skipIf(!canRun)('RLS live — offre_interets, rate-limit, stories_conte
     });
   });
 
+  // @fix 19/12/2026 — incident production : la colonne `feature_overrides`
+  // (20261013_feature_overrides.sql) a été ajoutée au SELECT public de
+  // fetchPharmaciePublic() (src/lib/supabase/pharmacies.js, lu par toute page
+  // patient ouverte via ?patient=&t= ou ?qr=) sans mettre à jour la liste
+  // blanche de colonnes GRANT SELECT ... TO anon posée le 23/07/2026
+  // (20260723_phase1_security.sql). Résultat : "permission denied for table
+  // pharmacies" (42501) pour TOUTES les pharmacies pendant plus de deux mois,
+  // silencieux côté client (App.jsx retombe sur setRoute("landing") sans
+  // afficher d'erreur) — repéré seulement via un signalement terrain.
+  // Ce test réplique EXACTEMENT le select de fetchPharmaciePublic : toute
+  // colonne ajoutée là-bas sans GRANT correspondant doit le faire échouer
+  // immédiatement, plutôt que silencieusement en prod. Voir CLAUDE.md
+  // ("Colonnes publiques lisibles par anon") pour la règle à suivre.
+  describe('pharmacies — colonnes publiques (fetchPharmaciePublic) toujours accordées à anon', () => {
+    it('le SELECT exact utilisé par la page patient publique ne renvoie pas 42501', async () => {
+      const { error } = await anon.from('pharmacies')
+        .select('id, nom, couleur, email_reception, sonnette_active, plan, feature_overrides')
+        .eq('id', testPharmacieId)
+        .maybeSingle();
+      expect(error).toBeNull();
+    });
+  });
+
   describe('stories_content — catalogue public en lecture, actif uniquement', () => {
     let storyId;
 
